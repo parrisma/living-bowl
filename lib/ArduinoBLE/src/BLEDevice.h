@@ -46,6 +46,7 @@ public:
 
   virtual bool connected() const;
   virtual bool disconnect();
+  uint16_t mtu() const;
 
   virtual String address() const;
 

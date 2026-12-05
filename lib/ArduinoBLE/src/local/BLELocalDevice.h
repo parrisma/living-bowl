@@ -94,6 +94,7 @@ public:
   // address - The mac to store
   // IRK - The IRK to store with this mac
   virtual void setStoreIRK(int (*storeIRK)(uint8_t* address, uint8_t* IRK));
+  virtual void setStoreIdentity(int (*storeIdentity)(uint8_t addressType, uint8_t* address, uint8_t* IRK));
   // nIRKs      - the number of IRKs being provided.
   // BDAddrType - an array containing the type of each address (0 public, 1 static random)
   // BDAddrs    - an array containing the list of addresses

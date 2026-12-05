@@ -100,7 +100,7 @@ public:
   virtual AuthReq localAuthreq();
   virtual uint8_t localIOCap();
 
-  virtual void saveNewAddress(uint8_t addressType, uint8_t* address, uint8_t* peerIrk, uint8_t* remoteIrk);
+  virtual int saveNewAddress(uint8_t addressType, uint8_t* address, uint8_t* peerIrk, uint8_t* remoteIrk);
   virtual void leAddResolvingAddress(uint8_t addressType, uint8_t* address, uint8_t* peerIrk, uint8_t* remoteIrk);
   virtual int leStopResolvingAddresses();
   virtual int leStartResolvingAddresses();
@@ -132,6 +132,7 @@ public:
   virtual int storeLTK(uint8_t* address, uint8_t* LTK);
   virtual int storeIRK(uint8_t* address, uint8_t* IRK);
   int (*_storeIRK)(uint8_t* address, uint8_t* peerIrk) = 0;
+  int (*_storeIdentity)(uint8_t addressType, uint8_t* address, uint8_t* peerIrk) = 0;
   int (*_getIRKs)(uint8_t* nIRKs,uint8_t** BADDR_type, uint8_t*** BADDRs, uint8_t*** IRKs) = 0;
   int (*_storeLTK)(uint8_t*, uint8_t*) = 0;
   int (*_getLTK)(uint8_t*, uint8_t*) = 0;

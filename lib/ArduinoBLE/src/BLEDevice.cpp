@@ -74,6 +74,12 @@ bool BLEDevice::disconnect()
   return ATT.disconnect(_addressType, _address);
 }
 
+uint16_t BLEDevice::mtu() const
+{
+  uint16_t handle = ATT.connectionHandle(_addressType, _address);
+  return handle == 0xffff ? 0 : ATT.mtu(handle);
+}
+
 String BLEDevice::address() const
 {
   char result[18];

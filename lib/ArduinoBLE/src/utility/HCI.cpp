@@ -472,14 +472,15 @@ int HCIClass::leConnUpdate(uint16_t handle, uint16_t minInterval, uint16_t maxIn
 
   return sendCommand(OGF_LE_CTL << 10 | OCF_LE_CONN_UPDATE, sizeof(leConnUpdateData), &leConnUpdateData);
 }
-void HCIClass::saveNewAddress(uint8_t addressType, uint8_t* address, uint8_t* peerIrk, uint8_t* localIrk){
-  (void)addressType;
+int HCIClass::saveNewAddress(uint8_t addressType, uint8_t* address, uint8_t* peerIrk, uint8_t* localIrk){
   (void)localIrk;
-  if(_storeIRK!=0){
-    _storeIRK(address, peerIrk);
+  if(_storeIdentity != 0){
+    return _storeIdentity(addressType, address, peerIrk);
   }
-  // Again... this should work
-  // leAddResolvingAddress(addressType, address, peerIrk, localIrk);
+  if(_storeIRK!=0){
+    return _storeIRK(address, peerIrk);
+  }
+  return 0;
 }
 void HCIClass::leAddResolvingAddress(uint8_t addressType, uint8_t* peerAddress, uint8_t* peerIrk, uint8_t* localIrk){
   leStopResolvingAddresses();
@@ -910,7 +911,7 @@ void HCIClass::handleEventPkt(uint8_t /*plen*/, uint8_t pdata[])
     Serial.print("enabled: ");
     btct.printBytes(&encryptionChange->enabled,1);
 #endif
-    if(encryptionChange->enabled>0){
+    if(encryptionChange->status == 0 && encryptionChange->enabled > 0){
       // 0001 1110
       if((ATT.getPeerEncryption(encryptionChange->connectionHandle)&PEER_ENCRYPTION::PAIRING_REQUEST)>0){
         if(ATT.localKeyDistribution.EncKey()){
@@ -964,19 +965,9 @@ void HCIClass::handleEventPkt(uint8_t /*plen*/, uint8_t pdata[])
       }
 
       ATT.setPeerEncryption(encryptionChange->connectionHandle, PEER_ENCRYPTION::ENCRYPTED_AES);
-      if(ATT.writeBufferSize > 0){
-        ATT.processWriteBuffer();
-      }
-      if(ATT.holdBufferSize>0){
-#ifdef _BLE_TRACE_
-        Serial.print("Sending queued response size: ");
-        Serial.println(ATT.holdBufferSize);
-#endif
-        HCI.sendAclPkt(encryptionChange->connectionHandle, ATT_CID, ATT.holdBufferSize, ATT.holdBuffer);
-        ATT.holdBufferSize = 0;
-      }
     }else{
       ATT.setPeerEncryption(encryptionChange->connectionHandle, PEER_ENCRYPTION::NO_ENCRYPTION);
+      ATT.setBonded(encryptionChange->connectionHandle, false);
     }
   }
   else if (eventHdr->evt == EVT_CMD_COMPLETE)
@@ -1208,6 +1199,7 @@ void HCIClass::handleEventPkt(uint8_t /*plen*/, uint8_t pdata[])
           }else{
             foundLTK = getLTK(&peerAddr[1], HCI.LTK);
           }
+          ATT.setBonded(ltkRequest->connectionHandle, foundLTK != 0);
         }
         // } //2d
         // Send our LTK back
@@ -1523,14 +1515,14 @@ uint8_t HCIClass::localIOCap(){
 /// Stub function to generate parameters for local authreq
 AuthReq HCIClass::localAuthreq(){
   // If get, set, IRK, LTK all set then we can bond.
-  AuthReq local = AuthReq();
-  if(_storeIRK!=0 && _storeLTK!=0 && _getLTK!=0 && _getIRKs!=0){
+  AuthReq local = AuthReq(0);
+  if((_storeIRK!=0 || _storeIdentity!=0) && _storeLTK!=0 && _getLTK!=0 && _getIRKs!=0){
     local.setBonding(true);
   }
   local.setSC(true);
   local.setMITM(true);
   local.setCT2(true);
-  return LOCAL_AUTHREQ;
+  return local;
 }
 
 void HCIClass::dumpPkt(const char* prefix, uint8_t plen, uint8_t pdata[])

@@ -37,6 +37,7 @@ enum BLEPermission {
   BLEEncryption         = 1 << 9,
   BLEAuthentication     = 1 << 10,
   BLEAuthorization      = 1 << 11,
+  BLEBonded             = 1 << 12,
   // BLEWriteEncryption        = 1 << 11,
   // BLEWriteAuthentication    = 1 << 12,
   // BLEWriteAuthorization     = 1 << 13,

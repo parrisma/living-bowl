@@ -100,6 +100,7 @@ ATTClass::ATTClass() :
     _peers[i].mtu = 23;
     _peers[i].device = NULL;
     _peers[i].encryption = 0x0;
+    _peers[i].bonded = false;
   }
 
   memset(_eventHandlers, 0x00, sizeof(_eventHandlers));
@@ -254,6 +255,7 @@ void ATTClass::addConnection(uint16_t handle, uint8_t role, uint8_t peerBdaddrTy
 
   _peers[peerIndex].connectionHandle = handle;
   _peers[peerIndex].role = role;
+  _peers[peerIndex].bonded = false;
   _peers[peerIndex].mtu = 23;
   _peers[peerIndex].addressType = peerBdaddrType;
   memcpy(_peers[peerIndex].address, peerBdaddr, sizeof(_peers[peerIndex].address));
@@ -440,6 +442,7 @@ void ATTClass::removeConnection(uint16_t handle, uint8_t /*reason*/)
   memset(_peers[peerIndex].address, 0x00, sizeof(_peers[peerIndex].address));
   _peers[peerIndex].mtu = 23;
   _peers[peerIndex].encryption = PEER_ENCRYPTION::NO_ENCRYPTION;
+  _peers[peerIndex].bonded = false;
   _peers[peerIndex].IOCap[0] = 0;
   _peers[peerIndex].IOCap[1] = 0;
   _peers[peerIndex].IOCap[2] = 0;
@@ -527,6 +530,38 @@ bool ATTClass::paired(uint16_t handle) const
   return false; // unknown handle
 }
 
+bool ATTClass::bonded(uint16_t handle) const
+{
+  for (int i = 0; i < ATT_MAX_PEERS; i++) {
+    if (_peers[i].connectionHandle == handle) {
+      return _peers[i].bonded;
+    }
+  }
+  return false;
+}
+
+void ATTClass::setBonded(uint16_t handle, bool bonded)
+{
+  for (int i = 0; i < ATT_MAX_PEERS; i++) {
+    if (_peers[i].connectionHandle == handle) {
+      _peers[i].bonded = bonded;
+      return;
+    }
+  }
+}
+
+uint8_t ATTClass::accessError(uint16_t connectionHandle, uint8_t permissions)
+{
+  if ((permissions & ((BLEEncryption | BLEBonded) >> 8)) != 0 &&
+      !paired(connectionHandle)) {
+    return ATT_ECODE_INSUFF_ENC;
+  }
+  if ((permissions & (BLEBonded >> 8)) != 0 && !bonded(connectionHandle)) {
+    return ATT_ECODE_AUTHORIZATION;
+  }
+  return 0;
+}
+
 uint16_t ATTClass::mtu(uint16_t handle) const
 {
   for (int i = 0; i < ATT_MAX_PEERS; i++) {
@@ -601,9 +636,15 @@ BLEDevice ATTClass::central()
 int ATTClass::handleNotify(uint16_t handle, const uint8_t* value, int length)
 {
   int numNotifications = 0;
+  BLELocalAttribute* attribute = GATT.attribute(handle - 1);
+  if (!attribute || attribute->type() != BLETypeCharacteristic) {
+    return 0;
+  }
+  uint8_t permissions = ((BLELocalCharacteristic*)attribute)->permissions();
 
   for (int i = 0; i < ATT_MAX_PEERS; i++) {
-    if (_peers[i].connectionHandle == 0xffff) {
+    if (_peers[i].connectionHandle == 0xffff ||
+        accessError(_peers[i].connectionHandle, permissions) != 0) {
       continue;
     }
 
@@ -620,7 +661,6 @@ int ATTClass::handleNotify(uint16_t handle, const uint8_t* value, int length)
     memcpy(&notification[notificationLength], value, length);
     notificationLength += length;
 
-    /// TODO: Set encryption requirement on notify.
     HCI.sendAclPkt(_peers[i].connectionHandle, ATT_CID, notificationLength, notification);
 
     numNotifications++;
@@ -632,9 +672,15 @@ int ATTClass::handleNotify(uint16_t handle, const uint8_t* value, int length)
 int ATTClass::handleInd(uint16_t handle, const uint8_t* value, int length)
 {
   int numIndications = 0;
+  BLELocalAttribute* attribute = GATT.attribute(handle - 1);
+  if (!attribute || attribute->type() != BLETypeCharacteristic) {
+    return 0;
+  }
+  uint8_t permissions = ((BLELocalCharacteristic*)attribute)->permissions();
 
   for (int i = 0; i < ATT_MAX_PEERS; i++) {
-    if (_peers[i].connectionHandle == 0xffff) {
+    if (_peers[i].connectionHandle == 0xffff ||
+        accessError(_peers[i].connectionHandle, permissions) != 0) {
       continue;
     }
 
@@ -1064,15 +1110,15 @@ void ATTClass::readOrReadBlobReq(uint16_t connectionHandle, uint16_t mtu, uint8_
         return;
       }
       // An encryption error completes this request; the client must retry.
-      if ((characteristic->permissions() & (BLEPermission::BLEEncryption >> 8)) > 0 &&
-          (getPeerEncryption(connectionHandle) & PEER_ENCRYPTION::ENCRYPTED_AES)==0 ) {
-        sendError(connectionHandle, opcode, handle, ATT_ECODE_INSUFF_ENC);
+      uint8_t securityError = accessError(connectionHandle, characteristic->permissions());
+      if (securityError != 0) {
+        sendError(connectionHandle, opcode, handle, securityError);
         return;
       }
 
       uint16_t valueLength = characteristic->valueLength();
 
-      if (offset >= valueLength) {
+      if (offset > valueLength) {
         sendError(connectionHandle, opcode, handle, ATT_ECODE_INVALID_OFFSET);
         return;
       }
@@ -1271,51 +1317,35 @@ void ATTClass::writeReqOrCmd(uint16_t connectionHandle, uint16_t mtu, uint8_t op
   uint8_t* value = &data[sizeof(handle)];
 
   BLELocalAttribute* attribute = GATT.attribute(handle - 1);
-  bool holdResponse = false;
-
   if (attribute->type() == BLETypeCharacteristic) {
     BLELocalCharacteristic* characteristic = (BLELocalCharacteristic*)attribute;
     
     if (handle != characteristic->valueHandle() || 
-      withResponse ? ((characteristic->properties() & BLEWrite) == 0) : 
-                     ((characteristic->properties() & BLEWriteWithoutResponse) == 0)) {
+      (withResponse ? ((characteristic->properties() & BLEWrite) == 0) :
+                      ((characteristic->properties() & BLEWriteWithoutResponse) == 0))) {
       if (withResponse) {
         sendError(connectionHandle, ATT_OP_WRITE_REQ, handle, ATT_ECODE_WRITE_NOT_PERM);
       }
       return;
     }
-    // Check permission
-    if((characteristic->permissions() &( BLEPermission::BLEEncryption >> 8)) > 0 && 
-       (getPeerEncryption(connectionHandle) & PEER_ENCRYPTION::ENCRYPTED_AES) == 0){
-      holdResponse = true;
-      sendError(connectionHandle, ATT_OP_WRITE_REQ, handle, ATT_ECODE_INSUFF_ENC);
+    uint8_t securityError = accessError(connectionHandle, characteristic->permissions());
+    if (securityError != 0) {
+      if (withResponse) {
+        sendError(connectionHandle, ATT_OP_WRITE_REQ, handle, securityError);
+      }
+      return;
+    }
+
+    if (valueLength > characteristic->valueSize()) {
+      if (withResponse) {
+        sendError(connectionHandle, ATT_OP_WRITE_REQ, handle, ATT_ECODE_INVAL_ATTR_VALUE_LEN);
+      }
+      return;
     }
 
     for (int i = 0; i < ATT_MAX_PEERS; i++) {
       if (_peers[i].connectionHandle == connectionHandle) {
-        if(holdResponse){
-          
-          writeBufferSize = 0;
-          memcpy(writeBuffer, &handle, 2);
-          writeBufferSize+=2;
-
-          writeBuffer[writeBufferSize++] = _peers[i].addressType;
-
-          memcpy(&writeBuffer[writeBufferSize], _peers[i].address, sizeof(_peers[i].address));
-          writeBufferSize += sizeof(_peers[i].address);
-          
-          writeBuffer[writeBufferSize] = valueLength;
-          writeBufferSize += sizeof(valueLength);
-
-          if (writeBufferSize + valueLength > sizeof(writeBuffer)) {
-            sendError(connectionHandle, op, handle, ATT_ECODE_INSUFF_RESOURCES);
-            return;
-          }
-          memcpy(&writeBuffer[writeBufferSize], value, valueLength);
-          writeBufferSize += valueLength;
-        }else{
-          characteristic->writeValue(BLEDevice(_peers[i].addressType, _peers[i].address), value, valueLength);
-        }
+        characteristic->writeValue(BLEDevice(_peers[i].addressType, _peers[i].address), value, valueLength);
         break;
       }
     }
@@ -1362,36 +1392,8 @@ void ATTClass::writeReqOrCmd(uint16_t connectionHandle, uint16_t mtu, uint8_t op
     response[0] = ATT_OP_WRITE_RESP;
     responseLength = 1;
 
-    if(holdResponse){
-      memcpy(holdBuffer, response, responseLength);
-      holdBufferSize = responseLength;
-    }else{
-      HCI.sendAclPkt(connectionHandle, ATT_CID, responseLength, response);
-    }
+    HCI.sendAclPkt(connectionHandle, ATT_CID, responseLength, response);
   }
-}
-int ATTClass::processWriteBuffer(){
-  if(writeBufferSize==0){
-    return 0;
-  }
-
-  struct __attribute__ ((packed)) WriteBuffer {
-    uint16_t handle;
-    uint8_t addressType;
-    uint8_t address[6];
-    uint8_t valueLength;
-    uint8_t value[];
-  } *writeBufferStruct = (WriteBuffer*)&ATT.writeBuffer;
-  // uint8_t value[writeBufferStruct->valueLength];
-  // memcpy(value, writeBufferStruct->value, writeBufferStruct->valueLength);
-  BLELocalAttribute* attribute = GATT.attribute(writeBufferStruct->handle-1);
-  BLELocalCharacteristic* characteristic = (BLELocalCharacteristic*)attribute;
-#ifdef _BLE_TRACE_
-  Serial.println("Writing value");
-#endif
-  characteristic->writeValue(BLEDevice(writeBufferStruct->addressType, writeBufferStruct->address), writeBufferStruct->value, writeBufferStruct->valueLength);
-  writeBufferSize = 0;
-  return 1;
 }
 
 void ATTClass::writeResp(uint16_t connectionHandle, uint8_t dlen, uint8_t data[])
@@ -1443,6 +1445,11 @@ void ATTClass::prepWriteReq(uint16_t connectionHandle, uint16_t mtu, uint8_t dle
 
   if ((characteristic->properties() & BLEWrite) == 0) {
     sendError(connectionHandle, ATT_OP_PREP_WRITE_REQ, handle, ATT_ECODE_WRITE_NOT_PERM);
+    return;
+  }
+
+  if ((characteristic->permissions() & ((BLEEncryption | BLEBonded) >> 8)) > 0) {
+    sendError(connectionHandle, ATT_OP_PREP_WRITE_REQ, handle, ATT_ECODE_ATTR_NOT_LONG);
     return;
   }
 

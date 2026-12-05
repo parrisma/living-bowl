@@ -169,6 +169,7 @@ void L2CAPSignalingClass::handleSecurityData(uint16_t connectionHandle, uint8_t 
       peerIOCap[1] = pairingRequest->oobDataFlag;
       peerIOCap[2] = pairingRequest->ioCapability;
       ATT.setPeerIOCap(connectionHandle, peerIOCap);
+      ATT.setBonded(connectionHandle, false);
       ATT.setPeerEncryption(connectionHandle, ATT.getPeerEncryption(connectionHandle) | PEER_ENCRYPTION::PAIRING_REQUEST);
 #ifdef _BLE_TRACE_
       Serial.print("Peer encryption : 0b");
@@ -297,9 +298,20 @@ void L2CAPSignalingClass::handleSecurityData(uint16_t connectionHandle, uint8_t 
     uint8_t peerAddress[6];
     for(int i=0; i<6; i++) peerAddress[5-i] = identityAddress->address[i];
 
-    HCI.saveNewAddress(identityAddress->addressType, peerAddress, ATT.peerIRK, ATT.localIRK);
-    if(HCI._storeLTK!=0){
-      HCI._storeLTK(peerAddress, HCI.LTK);
+    if (HCI._storeIdentity != 0) {
+      if (!HCI.saveNewAddress(identityAddress->addressType, peerAddress, ATT.peerIRK, ATT.localIRK) ||
+          HCI._storeLTK == 0 || !HCI._storeLTK(peerAddress, HCI.LTK)) {
+        Serial.println("ERROR: bond storage failed; disconnecting");
+        ATT.setPeerEncryption(connectionHandle, PEER_ENCRYPTION::NO_ENCRYPTION);
+        HCI.disconnect(connectionHandle);
+      } else {
+        ATT.setBonded(connectionHandle, true);
+      }
+    } else {
+      HCI.saveNewAddress(identityAddress->addressType, peerAddress, ATT.peerIRK, ATT.localIRK);
+      if (HCI._storeLTK != 0) {
+        HCI._storeLTK(peerAddress, HCI.LTK);
+      }
     }
   }
   else if (code == CONNECTION_PAIRING_PUBLIC_KEY){

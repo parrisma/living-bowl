@@ -77,6 +77,8 @@ public:
   virtual bool connected(uint16_t handle) const;
   virtual bool paired() const;
   virtual bool paired(uint16_t handle) const;
+  virtual bool bonded(uint16_t handle) const;
+  virtual void setBonded(uint16_t handle, bool bonded);
   virtual uint16_t mtu(uint16_t handle) const;
 
   virtual bool disconnect();
@@ -99,17 +101,13 @@ public:
   virtual int setPeerIOCap(uint16_t connectionHandle, uint8_t IOCap[]);
   virtual int getPeerIOCap(uint16_t connectionHandle, uint8_t IOCap[]);
   virtual int getPeerResolvedAddress(uint16_t connectionHandle, uint8_t* resolvedAddress);
-  uint8_t holdBuffer[64];
-  uint8_t writeBuffer[64];
-  uint8_t holdBufferSize;
-  uint8_t writeBufferSize;
-  virtual int processWriteBuffer();
   KeyDistribution remoteKeyDistribution;
   KeyDistribution localKeyDistribution;
   uint8_t peerIRK[16];
   /// This is just a random number... Not sure it has use unless privacy mode is active.
   uint8_t localIRK[16] = {0x54,0x83,0x63,0x7c,0xc5,0x1e,0xf7,0xec,0x32,0xdd,0xad,0x51,0x89,0x4b,0x9e,0x07};
 private:
+  uint8_t accessError(uint16_t connectionHandle, uint8_t permissions);
   virtual void error(uint16_t connectionHandle, uint8_t dlen, uint8_t data[]);
   virtual void mtuReq(uint16_t connectionHandle, uint8_t dlen, uint8_t data[]);
   virtual int mtuReq(uint16_t connectionHandle, uint16_t mtu, uint8_t responseBuffer[]);
@@ -153,6 +151,7 @@ private:
     uint16_t mtu;
     BLERemoteDevice* device;
     uint8_t encryption;
+    bool bonded;
     uint8_t IOCap[3];
   } _peers[ATT_MAX_PEERS];
 

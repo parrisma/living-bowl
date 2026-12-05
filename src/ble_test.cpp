@@ -1,5 +1,7 @@
 #include <Arduino.h>
 #include <ArduinoBLE.h>
+#include <utility/HCI.h>
+#include "bond_store.h"
 
 namespace
 {
@@ -12,6 +14,8 @@ constexpr char protocolInfoJson[] =
 constexpr char serviceUuid[] = "B1E00000-6C1D-4A37-9C3F-65D6497B1000";
 constexpr char protocolInfoUuid[] = "B1E00001-6C1D-4A37-9C3F-65D6497B1000";
 constexpr char configRevisionUuid[] = "B1E00002-6C1D-4A37-9C3F-65D6497B1000";
+constexpr char transportWriteUuid[] = "B1E00003-6C1D-4A37-9C3F-65D6497B1000";
+constexpr char transportReadUuid[] = "B1E00004-6C1D-4A37-9C3F-65D6497B1000";
 constexpr uint32_t statusIntervalMs = 5000;
 constexpr uint32_t blueLedFlashIntervalMs = 500;
 
@@ -20,19 +24,24 @@ BLEAdvertisingData advertisementData;
 BLEAdvertisingData scanResponseData;
 BLECharacteristic protocolInfoCharacteristic(
     protocolInfoUuid,
-    BLERead | BLEEncryption,
+    BLERead | BLEEncryption | BLEBonded,
     sizeof(protocolInfoJson) - 1);
 BLECharacteristic configRevisionCharacteristic(
     configRevisionUuid,
-    BLERead | BLEIndicate | BLEEncryption,
+    BLERead | BLEIndicate | BLEEncryption | BLEBonded,
     sizeof(uint32_t),
     true);
+BLECharacteristic transportWriteCharacteristic(
+    transportWriteUuid, BLEWrite | BLEEncryption | BLEBonded, 240);
+BLECharacteristic transportReadCharacteristic(
+    transportReadUuid, BLERead | BLEEncryption | BLEBonded, 512);
 
 uint32_t configRevision = 1;
 uint32_t connectedAtMs = 0;
 uint32_t lastStatusMs = 0;
 bool lastEncryptionState = false;
 bool bleStarted = false;
+bool bondStorageFailed = false;
 bool blueLedOn = false;
 uint32_t lastBlueLedToggleMs = 0;
 
@@ -79,21 +88,18 @@ bool writeConfigRevision()
          static_cast<int>(sizeof(bytes));
 }
 
-void onConnected(BLEDevice device)
+void onConnected(BLEDevice)
 {
   connectedAtMs = millis();
   printLogPrefix();
-  Serial.print("BLE client connected; address=");
-  Serial.println(device.address());
+  Serial.println("BLE client connected");
 }
 
-void onDisconnected(BLEDevice device)
+void onDisconnected(BLEDevice)
 {
   const uint32_t connectionDurationMs = millis() - connectedAtMs;
   printLogPrefix();
-  Serial.print("BLE client disconnected; address=");
-  Serial.print(device.address());
-  Serial.print("; connected_for_ms=");
+  Serial.print("BLE client disconnected; connected_for_ms=");
   Serial.println(connectionDurationMs);
   connectedAtMs = 0;
 }
@@ -121,6 +127,43 @@ void onConfigRevisionRead(BLEDevice, BLECharacteristic)
   printLogPrefix();
   Serial.print("Config Revision read request received: ");
   Serial.println(configRevision);
+}
+
+void onTransportWrite(BLEDevice, BLECharacteristic characteristic)
+{
+  bool allA = characteristic.valueLength() > 0;
+  for (int i = 0; i < characteristic.valueLength(); ++i)
+  {
+    if (characteristic[i] != 'A')
+    {
+      allA = false;
+      break;
+    }
+  }
+  printLogPrefix();
+  Serial.print("Test write bytes=");
+  Serial.print(characteristic.valueLength());
+  Serial.print("; all_A=");
+  Serial.println(allA ? "yes" : "no");
+}
+
+bool setTransportReadLength(int length)
+{
+  uint8_t bytes[512];
+  for (int i = 0; i < length; ++i)
+  {
+    bytes[i] = static_cast<uint8_t>('A' + (i % 26));
+  }
+  if (transportReadCharacteristic.writeValue(bytes, length) != length)
+  {
+    printLogPrefix();
+    Serial.println("ERROR: failed to initialize transport read value");
+    return false;
+  }
+  printLogPrefix();
+  Serial.print("Test read bytes=");
+  Serial.println(length);
+  return true;
 }
 
 void incrementConfigRevision()
@@ -159,6 +202,23 @@ void incrementConfigRevision()
   Serial.println(configRevision);
 }
 
+void printMtuLimit()
+{
+  uint16_t packetLength = 0;
+  uint8_t packetCount = 0;
+  printLogPrefix();
+  if (HCI.readLeBufferSize(packetLength, packetCount) != 0 || packetLength < 9)
+  {
+    Serial.println("ERROR: unable to determine the controller ATT MTU limit");
+    return;
+  }
+
+  Serial.print("Controller LE buffer bytes=");
+  Serial.print(packetLength);
+  Serial.print("; ArduinoBLE maximum ATT MTU=");
+  Serial.println(packetLength - 9);
+}
+
 void processSerialCommands()
 {
   while (Serial.available() > 0)
@@ -173,9 +233,21 @@ void processSerialCommands()
     {
       incrementConfigRevision();
     }
+    else if (command == 'm' || command == 'M')
+    {
+      printMtuLimit();
+    }
+    else if (command == 'l')
+    {
+      setTransportReadLength(488);
+    }
+    else if (command == 'L')
+    {
+      setTransportReadLength(512);
+    }
     else
     {
-      Serial.println("Unknown command. Send 'i' to increment Config Revision.");
+      Serial.println("Unknown command. Use 'i', 'm', 'l' (488-byte read) or 'L' (512-byte read).");
     }
   }
 }
@@ -192,7 +264,14 @@ void setup()
   Serial.println("Provisional service UUID: B1E00000-6C1D-4A37-9C3F-65D6497B1000");
   Serial.println("Provisional Protocol Info UUID: B1E00001-6C1D-4A37-9C3F-65D6497B1000");
   Serial.println("Provisional Config Revision UUID: B1E00002-6C1D-4A37-9C3F-65D6497B1000");
-  Serial.println("ATT MTU and pairing method are not exposed by ArduinoBLE; inspect them with the BLE client.");
+  Serial.println("Inspect the pairing method with the BLE client.");
+
+  if (!beginBondStore())
+  {
+    bondStorageFailed = true;
+    Serial.println("ERROR: BLE start blocked by bond storage failure");
+    return;
+  }
 
   if (!BLE.begin())
   {
@@ -218,14 +297,23 @@ void setup()
     bleStarted = false;
     return;
   }
+  if (!setTransportReadLength(512))
+  {
+    BLE.end();
+    bleStarted = false;
+    return;
+  }
 
   configRevisionCharacteristic.setEventHandler(BLESubscribed, onRevisionSubscribed);
   configRevisionCharacteristic.setEventHandler(BLEUnsubscribed, onRevisionUnsubscribed);
   protocolInfoCharacteristic.setEventHandler(BLERead, onProtocolInfoRead);
   configRevisionCharacteristic.setEventHandler(BLERead, onConfigRevisionRead);
+  transportWriteCharacteristic.setEventHandler(BLEWritten, onTransportWrite);
 
   testService.addCharacteristic(protocolInfoCharacteristic);
   testService.addCharacteristic(configRevisionCharacteristic);
+  testService.addCharacteristic(transportWriteCharacteristic);
+  testService.addCharacteristic(transportReadCharacteristic);
   BLE.addService(testService);
 
   if (!advertisementData.setFlags(
@@ -268,9 +356,12 @@ void setup()
   Serial.println(deviceName);
   Serial.println("Handshake characteristics require BLE encryption.");
   Serial.println("Verify pairing authentication with the BLE client.");
-  Serial.println("Bond-key persistence is not implemented; bonded reconnect is unsupported in this test build.");
-  Serial.println("Full-protocol bonded access remains blocked pending a separate implementation.");
+  Serial.println("Mock bond storage is not production-protected; verify bonded reconnect after reboot.");
+  Serial.println("Test characteristics require an encrypted, recognized bond.");
   Serial.println("Send 'i' over serial while subscribed to trigger a Config Revision indication.");
+  Serial.println("Send 'm' over serial to report the controller's ATT MTU limit.");
+  Serial.println("Test write B1E00003 accepts up to 240 bytes; test read B1E00004 starts at 512 bytes.");
+  Serial.println("Send 'l' or 'L' for 488-byte or 512-byte test reads.");
 }
 
 void loop()
@@ -301,9 +392,34 @@ void loop()
     Serial.print(connected ? "yes" : "no");
     Serial.print(", encrypted=");
     Serial.print(encrypted ? "yes" : "no");
+    Serial.print(", mtu=");
+    if (connected)
+    {
+      const uint16_t mtu = BLE.central().mtu();
+      if (mtu != 0)
+      {
+        Serial.print(mtu);
+      }
+      else
+      {
+        Serial.print("unavailable");
+      }
+    }
+    else
+    {
+      Serial.print("unavailable");
+    }
+    Serial.print(", bonds=");
+    Serial.print(bondCount());
     Serial.print(", revision_subscribed=");
     Serial.println(configRevisionCharacteristic.subscribed() ? "yes" : "no");
     }
+  }
+  else if (bondStorageFailed && Serial &&
+           static_cast<uint32_t>(millis() - lastStatusMs) >= statusIntervalMs)
+  {
+    lastStatusMs = millis();
+    Serial.println("ERROR: BLE start blocked by bond storage failure");
   }
 
   updateBlueLed(connected);
